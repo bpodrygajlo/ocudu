@@ -24,30 +24,27 @@ ARG TARGETARCH
 
 FROM ubuntu:$OS_VERSION AS builder-base
 
-# Adding the complete repo to the context, in /src folder
-ADD . /src
-# An alternative could be to download the repo
-# RUN apt update && apt-get install -y --no-install-recommends git ca-certificates
-# RUN git clone https://github.com/ocudu/OCUDU_Project.git /src
+ADD ./docker/scripts/install_dpdk_dependencies.sh /
+ADD ./docker/scripts/install_uhd_dependencies.sh /
+ADD ./docker/scripts/install_dependencies.sh /
 
 # Install OCUDU build dependencies
-RUN /src/docker/scripts/install_dependencies.sh build && \
-    /src/docker/scripts/install_uhd_dependencies.sh build && \
-    /src/docker/scripts/install_dpdk_dependencies.sh build && \
+RUN /install_dependencies.sh build && \
+    /install_uhd_dependencies.sh build && \
+    /install_dpdk_dependencies.sh build && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git clang
-
-
 
 FROM builder-base AS builder-rohc
 
 ARG MARCH
 ARG NUM_JOBS
 
-RUN /src/docker/scripts/install_rohc_dependencies.sh build
+ADD ./docker/scripts/install_rohc_dependencies.sh /
+RUN /install_rohc_dependencies.sh build
 
 # Compile ROHC
-RUN /src/docker/scripts/build_rohc.sh ${MARCH} ${NUM_JOBS}
-
+ADD ./docker/scripts/build_rohc.sh /
+RUN /build_rohc.sh ${MARCH} ${NUM_JOBS}
 
 
 FROM builder-base AS builder
@@ -61,13 +58,16 @@ ARG TARGETARCH
 # Copy ROHC binaries and libraries installed in builder-rohc stage (without taking ROHC build deps that confuse DPDK build)
 COPY --from=builder-rohc /opt/rohc /opt/rohc
 
+ADD ./docker/scripts/build_uhd.sh /
+ADD ./docker/scripts/build_dpdk.sh /
 # Compile UHD/DPDK
 RUN UHD_ARCH=$([ "${TARGETARCH}" = "arm64" ] && echo "-mcpu=${MARCH}" || echo "-march=${MARCH}") && \
     DPDK_PLATFORM=$(case "${MARCH}" in *neoverse-n1*) echo n1sdp ;; *) echo "${MARCH}" ;; esac) && \
     DPDK_ARCH=$([ "${TARGETARCH}" = "arm64" ] && echo "-Dplatform=${DPDK_PLATFORM} -Dmax_numa_nodes=1" || echo "-Dcpu_instruction_set=${MARCH}") && \
-    /src/docker/scripts/build_uhd.sh "${UHD_VERSION}" ${UHD_ARCH} ${NUM_JOBS} && \
-    /src/docker/scripts/build_dpdk.sh "${DPDK_VERSION}" "${DPDK_ARCH}" ${NUM_JOBS}
+    /build_uhd.sh "${UHD_VERSION}" ${UHD_ARCH} ${NUM_JOBS} && \
+    /build_dpdk.sh "${DPDK_VERSION}" "${DPDK_ARCH}" ${NUM_JOBS}
 
+ADD . /src
 # Compile OCUDU and install it in the OS
 ARG COMPILER=gcc
 ARG EXTRA_CMAKE_ARGS=""
@@ -77,8 +77,8 @@ ENV DPDK_DIR=/opt/dpdk/${DPDK_VERSION}
 RUN if [ -z "$NUM_JOBS" ]; then NUM_JOBS=$(nproc); fi \
     && ARCH_FLAG=$([ "${TARGETARCH}" = "arm64" ] && echo "-DMCPU=${MARCH}" || echo "-DMARCH=${MARCH}") \
     && \
-    /src/docker/scripts/builder.sh -c ${COMPILER} -m "-j${NUM_JOBS} ocu odu odu_split_8 odu_split_7_2 gnb gnb_split_8 gnb_split_7_2 ru_emulator" \
-    -DBUILD_TESTING=False -DENABLE_UHD=On -DENABLE_DPDK=On ${ARCH_FLAG} -DCMAKE_INSTALL_PREFIX=/opt/ocudu \
+    /src/docker/scripts/builder.sh -c ${COMPILER} -m "-j${NUM_JOBS} ocu odu odu_split_8 odu_split_7_2 gnb gnb_split_8 gnb_split_7_2 ru_emulator ocudu_radio_zmq" \
+    -DBUILD_TESTING=False -DENABLE_UHD=On -DENABLE_ZMQ=ON -DENABLE_DPDK=On ${ARCH_FLAG} -DCMAKE_INSTALL_PREFIX=/opt/ocudu \
     ${EXTRA_CMAKE_ARGS} /src
 RUN cp /src/build/apps/cu/ocu                     /tmp/ocu                     && \
     cp /src/build/apps/du/odu                     /tmp/odu                     && \
